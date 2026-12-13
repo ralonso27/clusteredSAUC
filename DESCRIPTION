@@ -1,0 +1,23 @@
+Package: clusteredSAUC
+Type: Package
+Title: Calibrated Two-Stage Shifted AUC Tests for Paired Clustered ROC Curves
+Version: 0.1.0
+Authors@R: person("R.", "Alonso Sanz", email = "ralonsos@ucm.es", role = c("aut", "cre"))
+Description: Nonparametric estimation and calibrated two-stage hypothesis testing
+    for comparing paired receiver operating characteristic (ROC) curves under
+    clustered or longitudinal designs. Implements observation-level and subject-level
+    (cluster-balanced) weighting schemes, closed-form subject-level influence
+    functions via the functional delta method, stratified cluster bootstrap
+    variance estimation, and regional partial shifted AUC (psAUC) inference
+    with Holm-Bonferroni multiplicity adjustment.
+License: GPL (>= 3)
+Encoding: UTF-8
+LazyData: true
+Imports:
+    stats,
+    graphics,
+    mvtnorm
+Suggests:
+    survival,
+    testthat (>= 3.0.0)
+RoxygenNote: 7.3.3
