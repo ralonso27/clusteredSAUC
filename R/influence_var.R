@@ -55,8 +55,6 @@ compute_influence_components <- function(marker, status, cluster, delta = 0.25,
   ind1 <- outer(y1, xi_t, "<=") - matrix(1 - roc_t, nrow = length(y1), ncol = length(t_grid), byrow = TRUE)
   
   # Stage 1 (pAUC / AUC) observation-level influence
-  # V_{0,i}: -integral_{t1}^{t2} r(t) [I(X <= xi_t) - (1-t)] dt
-  # V_{1,j}: -integral_{t1}^{t2} [I(Y <= xi_t) - (1-ROC(t))] dt
   if (fpr_range[1] == 0 && fpr_range[2] == 1) {
     # Exact Mann-Whitney structural components (DeLong / Obuchowski)
     diff_mat <- outer(y1, x0, "-")
@@ -64,12 +62,12 @@ compute_influence_components <- function(marker, status, cluster, delta = 0.25,
     v0_obs <- as.numeric(t(w1) %*% psi_mat) - est$auc
     v1_obs <- as.numeric(psi_mat %*% w0) - est$auc
   } else {
-    v0_obs <- -as.numeric(ind0 %*% (trap_w * r_t))
+    v0_obs <- as.numeric(ind0 %*% (trap_w * r_t))
     v1_obs <- -as.numeric(ind1 %*% trap_w)
   }
   
   # Stage 2 (psAUC / sAUC) observation-level influence
-  s0_obs <- -as.numeric(ind0 %*% (trap_w * active_ind * r_t))
+  s0_obs <- as.numeric(ind0 %*% (trap_w * active_ind * r_t))
   s1_obs <- -as.numeric(ind1 %*% (trap_w * active_ind))
   
   # Aggregate to subject-level influence vectors: n_g * sum_{r} w_{g,ir} * (...)

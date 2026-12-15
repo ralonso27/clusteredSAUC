@@ -64,7 +64,6 @@ clustered_sauc_test <- function(marker1, marker2, status, cluster,
     stop("marker1, marker2, status, and cluster must have identical lengths.")
   }
   
-  # Complete cases only
   ok <- stats::complete.cases(marker1, marker2, status, cluster)
   marker1 <- marker1[ok]
   marker2 <- marker2[ok]
@@ -93,7 +92,6 @@ clustered_sauc_test <- function(marker1, marker2, status, cluster,
   c_alpha <- biv_max_quantile(rho12, alpha = alpha)
   p_global <- biv_max_pvalue(z_max, rho12)
   
-  # Two-stage hierarchical decision rule
   if (z1 > c_alpha) {
     decision <- "Reject H0 at Stage 1 (global/partial AUC difference)"
     reject <- TRUE
@@ -209,4 +207,76 @@ clustered_psauc_regions <- function(marker1, marker2, status, cluster,
   )
   attr(res, "fits") <- fits
   res
+}
+
+#' Clustered Vertical ROC Supremum (KS-type) Crossing Test via Subject Bootstrap
+#'
+#' Benchmark test for crossing clustered ROC curves based on the supremum
+#' vertical distance between weighted empirical ROC curves, calibrated via
+#' centered subject-level cluster bootstrap.
+#'
+#' @inheritParams clustered_sauc_test
+#' @return A list with test statistic \code{stat_ks}, critical value \code{crit_alpha},
+#'   and \code{p_value}.
+#' @export
+clustered_ks_test <- function(marker1, marker2, status, cluster,
+                              fpr_range = c(0, 1),
+                              weights = c("subject", "observation"),
+                              B = 500L,
+                              n_grid = 2000L,
+                              alpha = 0.05) {
+  weights <- match.arg(weights)
+  ok <- stats::complete.cases(marker1, marker2, status, cluster)
+  marker1 <- marker1[ok]
+  marker2 <- marker2[ok]
+  status <- as.integer(status[ok])
+  cluster <- cluster[ok]
+  
+  est1 <- clustered_sauc(marker1, status, cluster, delta = 0,
+                         fpr_range = fpr_range, weights = weights, n_grid = n_grid)
+  est2 <- clustered_sauc(marker2, status, cluster, delta = 0,
+                         fpr_range = fpr_range, weights = weights, n_grid = n_grid)
+  
+  diff_obs <- est1$roc - est2$roc
+  stat_obs <- max(abs(diff_obs))
+  
+  cl0 <- unique(cluster[status == 0L])
+  cl1 <- unique(cluster[status == 1L])
+  idx_by_cl0 <- split(which(status == 0L), cluster[status == 0L])
+  idx_by_cl1 <- split(which(status == 1L), cluster[status == 1L])
+  
+  boot_stats <- numeric(B)
+  for (b in seq_len(B)) {
+    s0 <- sample(cl0, length(cl0), replace = TRUE)
+    s1 <- sample(cl1, length(cl1), replace = TRUE)
+    
+    i0 <- unlist(idx_by_cl0[as.character(s0)], use.names = FALSE)
+    i1 <- unlist(idx_by_cl1[as.character(s1)], use.names = FALSE)
+    c0 <- rep(paste0("0_", seq_along(s0)), lengths(idx_by_cl0[as.character(s0)]))
+    c1 <- rep(paste0("1_", seq_along(s1)), lengths(idx_by_cl1[as.character(s1)]))
+    
+    idx_b <- c(i0, i1)
+    cl_b <- c(c0, c1)
+    st_b <- status[idx_b]
+    
+    b1 <- clustered_sauc(marker1[idx_b], st_b, cl_b, delta = 0,
+                         fpr_range = fpr_range, weights = weights, n_grid = n_grid)
+    b2 <- clustered_sauc(marker2[idx_b], st_b, cl_b, delta = 0,
+                         fpr_range = fpr_range, weights = weights, n_grid = n_grid)
+    
+    diff_b <- (b1$roc - b2$roc) - diff_obs
+    boot_stats[b] <- max(abs(diff_b))
+  }
+  
+  p_val <- mean(boot_stats >= stat_obs)
+  crit_val <- as.numeric(stats::quantile(boot_stats, probs = 1 - alpha))
+  
+  list(
+    stat_ks = stat_obs,
+    crit_alpha = crit_val,
+    p_value = p_val,
+    reject = (stat_obs > crit_val),
+    weights = weights,
+    B = B
+  )
 }

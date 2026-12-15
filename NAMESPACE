@@ -3,6 +3,7 @@
 S3method(plot,clusteredSAUC)
 S3method(print,clusteredSAUC)
 S3method(summary,clusteredSAUC)
+export(clustered_ks_test)
 export(clustered_psauc_regions)
 export(clustered_sauc)
 export(clustered_sauc_test)
