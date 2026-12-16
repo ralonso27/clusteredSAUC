@@ -1,25 +1,37 @@
 #' Joint Bivariate Normal Critical Value and P-Value for max(|W1|, |W2|)
 #' @keywords internal
 biv_max_quantile <- function(rho, alpha = 0.05) {
+  if (!is.finite(rho)) {
+    return(stats::qnorm(1 - alpha / 2))
+  }
   rho <- max(min(rho, 1), -1)
-  if (abs(rho) > 1 - 1e-7) {
+  if (abs(rho) >= 1 - 1e-4) {
     return(stats::qnorm(1 - alpha / 2))
   }
   R <- matrix(c(1, rho, rho, 1), nrow = 2L)
-  res <- mvtnorm::qmvnorm(1 - alpha, tail = "both.tails", sigma = R)
-  as.numeric(res$quantile)
+  res <- tryCatch(
+    mvtnorm::qmvnorm(1 - alpha, tail = "both.tails", sigma = R)$quantile,
+    error = function(e) stats::qnorm(1 - alpha / 2)
+  )
+  as.numeric(res)
 }
 
 biv_max_pvalue <- function(z_max, rho) {
   if (!is.finite(z_max)) return(0)
   if (z_max <= 0) return(1)
+  if (!is.finite(rho)) {
+    return(2 * (1 - stats::pnorm(z_max)))
+  }
   rho <- max(min(rho, 1), -1)
-  if (abs(rho) > 1 - 1e-7) {
+  if (abs(rho) >= 1 - 1e-4) {
     return(2 * (1 - stats::pnorm(z_max)))
   }
   R <- matrix(c(1, rho, rho, 1), nrow = 2L)
-  prob_in <- mvtnorm::pmvnorm(lower = c(-z_max, -z_max), upper = c(z_max, z_max),
-                              mean = c(0, 0), sigma = R)
+  prob_in <- tryCatch(
+    mvtnorm::pmvnorm(lower = c(-z_max, -z_max), upper = c(z_max, z_max),
+                     mean = c(0, 0), sigma = R),
+    error = function(e) 2 * stats::pnorm(z_max) - 1
+  )
   max(0, min(1, 1 - as.numeric(prob_in)))
 }
 
@@ -27,7 +39,9 @@ biv_max_pvalue <- function(z_max, rho) {
 #'
 #' Compares two paired diagnostic biomarkers evaluated on clustered or longitudinal
 #' subjects using a calibrated sequential two-stage test based on the area under
-#' the ROC curve (AUC) and the vertically shifted AUC (sAUC).
+#' the ROC curve (AUC) and the vertically shifted AUC (sAUC). Automatically reduces
+#' to univariate inference when marginal variances vanish (e.g., under complete
+#' truncation in partial specificity regions).
 #'
 #' @param marker1 Numeric vector of measurements for biomarker 1.
 #' @param marker2 Numeric vector of measurements for biomarker 2.
@@ -80,30 +94,116 @@ clustered_sauc_test <- function(marker1, marker2, status, cluster,
     variance = variance, B = B, n_grid = n_grid
   )
   
-  se1 <- sqrt(max(fit$Sigma_hat[1, 1], 1e-12))
-  se2 <- sqrt(max(fit$Sigma_hat[2, 2], 1e-12))
-  rho12 <- fit$Sigma_hat[1, 2] / (se1 * se2)
-  rho12 <- max(min(rho12, 1), -1)
+  var1 <- fit$Sigma_hat[1, 1]
+  var2 <- fit$Sigma_hat[2, 2]
+  tol_var <- 1e-12
   
-  z1 <- abs(fit$delta_vec["d_auc"]) / se1
-  z2 <- abs(fit$delta_vec["d_sauc"]) / se2
-  z_max <- max(z1, z2)
+  d1 <- as.numeric(fit$delta_vec["d_auc"])
+  d2 <- as.numeric(fit$delta_vec["d_sauc"])
   
-  c_alpha <- biv_max_quantile(rho12, alpha = alpha)
-  p_global <- biv_max_pvalue(z_max, rho12)
-  
-  if (z1 > c_alpha) {
-    decision <- "Reject H0 at Stage 1 (global/partial AUC difference)"
-    reject <- TRUE
-    stage_rejected <- 1L
-  } else if (z2 > c_alpha) {
-    decision <- "Reject H0 at Stage 2 (shifted AUC shape/crossing difference)"
-    reject <- TRUE
-    stage_rejected <- 2L
+  # Explicit handling of singular covariances and zero marginal variances
+  if (var1 <= tol_var && var2 <= tol_var) {
+    # Case 3: Both contrasts have zero variance (e.g., identical degenerate ROC curves)
+    se1 <- 0
+    se2 <- 0
+    rho12 <- NA_real_
+    z1 <- if (abs(d1) <= tol_var) 0 else Inf
+    z2 <- if (abs(d2) <= tol_var) 0 else Inf
+    z_max <- max(z1, z2)
+    c_alpha <- stats::qnorm(1 - alpha / 2)
+    p_global <- if (z_max == 0) 1 else 0
+    
+    if (z1 > c_alpha) {
+      decision <- "Reject H0 at Stage 1 (degenerate zero-variance contrast)"
+      reject <- TRUE
+      stage_rejected <- 1L
+    } else if (z2 > c_alpha) {
+      decision <- "Reject H0 at Stage 2 (degenerate zero-variance contrast)"
+      reject <- TRUE
+      stage_rejected <- 2L
+    } else {
+      decision <- "Fail to reject H0 (degenerate zero-variance contrasts)"
+      reject <- FALSE
+      stage_rejected <- 0L
+    }
+    
+  } else if (var2 <= tol_var) {
+    # Case 1: Complete truncation in Stage 2 (psAUC constant, var2 = 0) -> univariate Stage 1 test
+    se1 <- sqrt(var1)
+    se2 <- 0
+    rho12 <- NA_real_
+    z1 <- abs(d1) / se1
+    z2 <- if (abs(d2) <= tol_var) 0 else Inf
+    z_max <- max(z1, z2)
+    c_alpha <- stats::qnorm(1 - alpha / 2)
+    p_global <- if (!is.finite(z2)) 0 else 2 * (1 - stats::pnorm(z1))
+    
+    if (z1 > c_alpha) {
+      decision <- "Reject H0 at Stage 1 (univariate reduction; zero Stage 2 variance)"
+      reject <- TRUE
+      stage_rejected <- 1L
+    } else if (z2 > c_alpha) {
+      decision <- "Reject H0 at Stage 2 (degenerate zero-variance contrast)"
+      reject <- TRUE
+      stage_rejected <- 2L
+    } else {
+      decision <- "Fail to reject H0 (univariate reduction; Stage 2 truncated)"
+      reject <- FALSE
+      stage_rejected <- 0L
+    }
+    
+  } else if (var1 <= tol_var) {
+    # Case 2: Perfect separation in Stage 1 (var1 = 0) -> univariate Stage 2 test
+    se1 <- 0
+    se2 <- sqrt(var2)
+    rho12 <- NA_real_
+    z1 <- if (abs(d1) <= tol_var) 0 else Inf
+    z2 <- abs(d2) / se2
+    z_max <- max(z1, z2)
+    c_alpha <- stats::qnorm(1 - alpha / 2)
+    p_global <- if (!is.finite(z1)) 0 else 2 * (1 - stats::pnorm(z2))
+    
+    if (z1 > c_alpha) {
+      decision <- "Reject H0 at Stage 1 (degenerate zero-variance contrast)"
+      reject <- TRUE
+      stage_rejected <- 1L
+    } else if (z2 > c_alpha) {
+      decision <- "Reject H0 at Stage 2 (univariate reduction; zero Stage 1 variance)"
+      reject <- TRUE
+      stage_rejected <- 2L
+    } else {
+      decision <- "Fail to reject H0 (univariate reduction; zero Stage 1 variance)"
+      reject <- FALSE
+      stage_rejected <- 0L
+    }
+    
   } else {
-    decision <- "Fail to reject H0"
-    reject <- FALSE
-    stage_rejected <- 0L
+    # Case 4: Regular bivariate case (var1 > 0 and var2 > 0)
+    se1 <- sqrt(var1)
+    se2 <- sqrt(var2)
+    rho12 <- fit$Sigma_hat[1, 2] / (se1 * se2)
+    rho12 <- max(min(rho12, 1), -1)
+    
+    z1 <- abs(d1) / se1
+    z2 <- abs(d2) / se2
+    z_max <- max(z1, z2)
+    
+    c_alpha <- biv_max_quantile(rho12, alpha = alpha)
+    p_global <- biv_max_pvalue(z_max, rho12)
+    
+    if (z1 > c_alpha) {
+      decision <- "Reject H0 at Stage 1 (global/partial AUC difference)"
+      reject <- TRUE
+      stage_rejected <- 1L
+    } else if (z2 > c_alpha) {
+      decision <- "Reject H0 at Stage 2 (shifted AUC shape/crossing difference)"
+      reject <- TRUE
+      stage_rejected <- 2L
+    } else {
+      decision <- "Fail to reject H0"
+      reject <- FALSE
+      stage_rejected <- 0L
+    }
   }
   
   out <- list(
@@ -111,8 +211,8 @@ clustered_sauc_test <- function(marker1, marker2, status, cluster,
     auc2 = fit$est2$auc,
     sauc1 = fit$est1$sauc,
     sauc2 = fit$est2$sauc,
-    delta_auc = as.numeric(fit$delta_vec["d_auc"]),
-    delta_sauc = as.numeric(fit$delta_vec["d_sauc"]),
+    delta_auc = d1,
+    delta_sauc = d2,
     se_auc = se1,
     se_sauc = se2,
     cov_matrix = fit$Sigma_hat,

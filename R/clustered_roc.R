@@ -55,7 +55,6 @@ weighted_ecdf_eval <- function(x, w, grid_x) {
   ord <- order(x)
   xs <- x[ord]
   ws <- w[ord]
-  # Collapse ties
   ux <- unique(xs)
   cw <- cumsum(tapply(ws, match(xs, ux), sum))
   idx <- findInterval(grid_x, ux)
@@ -68,7 +67,6 @@ weighted_ecdf_eval <- function(x, w, grid_x) {
 #' Evaluate Clustered Empirical ROC Curve on a Grid
 #' @keywords internal
 eval_clustered_roc <- function(x0, w0, y1, w1, t_grid) {
-  # Weighted quantile F^{-1}(1 - t)
   ord0 <- order(x0)
   x0s <- x0[ord0]
   w0s <- w0[ord0]
@@ -76,7 +74,6 @@ eval_clustered_roc <- function(x0, w0, y1, w1, t_grid) {
   cw0 <- cumsum(tapply(w0s, match(x0s, ux0), sum))
   
   u <- 1 - t_grid
-  # Generalized inverse: inf {c : F(c) >= u}
   q_idx <- findInterval(u, cw0, left.open = TRUE) + 1L
   q_idx <- pmin(pmax(q_idx, 1L), length(ux0))
   xi_t <- ux0[q_idx]
@@ -100,7 +97,8 @@ eval_clustered_roc <- function(x0, w0, y1, w1, t_grid) {
 #' @param weights Weighting scheme: \code{"subject"} or \code{"observation"}.
 #' @param n_grid Number of quadrature grid points over \eqn{[t_1, t_2]}. Default is 2000.
 #'
-#' @return A list containing \code{pauc}, \code{psauc}, \code{roc_grid}, and \code{t_grid}.
+#' @return A list containing normalized \code{auc} (or \code{pauc}), \code{sauc} (or \code{psauc}),
+#'   \code{roc}, \code{xi}, \code{t_grid}, and \code{trap_w}.
 #' @export
 clustered_sauc <- function(marker, status, cluster, delta = 0.25,
                            fpr_range = c(0, 1),
@@ -114,10 +112,10 @@ clustered_sauc <- function(marker, status, cluster, delta = 0.25,
   w_info <- compute_cluster_weights(cluster, status, weights = weights)
   x0 <- marker[w_info$idx0]
   y1 <- marker[w_info$idx1]
+  width <- fpr_range[2] - fpr_range[1]
   
   # Exact Mann-Whitney AUC when fpr_range == c(0, 1)
   if (fpr_range[1] == 0 && fpr_range[2] == 1) {
-    # Outer Mann-Whitney kernel psi(x, y)
     diff_mat <- outer(y1, x0, "-")
     psi_mat <- (diff_mat > 0) + 0.5 * (diff_mat == 0)
     auc_val <- as.numeric(t(w_info$w1) %*% psi_mat %*% w_info$w0)
@@ -127,7 +125,7 @@ clustered_sauc <- function(marker, status, cluster, delta = 0.25,
   
   # Trapezoidal quadrature on fine grid over [t1, t2]
   t_grid <- seq(fpr_range[1], fpr_range[2], length.out = n_grid)
-  dt <- (fpr_range[2] - fpr_range[1]) / (n_grid - 1L)
+  dt <- width / (n_grid - 1L)
   trap_w <- rep(dt, n_grid)
   trap_w[c(1L, n_grid)] <- 0.5 * dt
   
@@ -135,10 +133,10 @@ clustered_sauc <- function(marker, status, cluster, delta = 0.25,
   roc_t <- roc_obj$roc
   
   if (is.null(auc_val)) {
-    auc_val <- sum(trap_w * roc_t)
+    auc_val <- sum(trap_w * roc_t) / width
   }
   shifted_t <- pmax(0, pmin(1, roc_t + delta))
-  sauc_val <- sum(trap_w * shifted_t)
+  sauc_val <- sum(trap_w * shifted_t) / width
   
   list(
     auc = auc_val,

@@ -1,21 +1,23 @@
-#' Weighted Kernel Density Evaluation for Density Ratio r_k(t)
+#' Symmetric Weighted Empirical CDF Evaluation (Handles Ties)
 #' @keywords internal
-weighted_kde <- function(x, w, eval_points) {
-  # Weighted Silverman bandwidth
-  mu <- sum(w * x)
-  s2 <- sum(w * (x - mu)^2)
-  sd_w <- sqrt(max(s2, 1e-8))
-  n_eff <- 1 / sum(w^2)
-  bw <- 1.06 * sd_w * (n_eff^(-1 / 5))
-  bw <- max(bw, 1e-4)
+weighted_ecdf_sym <- function(vals, w, eval_points) {
+  ord <- order(vals)
+  vs <- vals[ord]
+  ws <- w[ord]
+  uvals <- unique(vs)
+  w_grp <- as.numeric(tapply(ws, match(vs, uvals), sum))
+  cw_right <- cumsum(w_grp)
+  cw_left <- c(0, cw_right[-length(cw_right)])
   
-  # Evaluate Gaussian KDE at eval_points
-  z_mat <- outer(eval_points, x, "-") / bw
-  dens <- as.numeric(stats::dnorm(z_mat) %*% w) / bw
-  pmax(dens, 1e-8)
+  idx_r <- findInterval(eval_points, uvals, left.open = FALSE)
+  idx_l <- findInterval(eval_points, uvals, left.open = TRUE)
+  
+  f_r <- ifelse(idx_r == 0L, 0, cw_right[idx_r])
+  f_l <- ifelse(idx_l == 0L, 0, cw_right[idx_l])
+  0.5 * (f_r + f_l)
 }
 
-#' Compute Subject-Level Influence Components (Theorem 1 & Proposition 1)
+#' Compute Subject-Level Influence Components (Kernel-Free Change-of-Variable Formulation)
 #' @keywords internal
 compute_influence_components <- function(marker, status, cluster, delta = 0.25,
                                          fpr_range = c(0, 1),
@@ -29,6 +31,11 @@ compute_influence_components <- function(marker, status, cluster, delta = 0.25,
   n0 <- w_info$n0
   n1 <- w_info$n1
   
+  t1 <- fpr_range[1]
+  t2 <- fpr_range[2]
+  width <- t2 - t1
+  is_full_domain <- (t1 == 0 && t2 == 1)
+  
   est <- clustered_sauc(marker, status, cluster, delta = delta,
                         fpr_range = fpr_range, weights = weights, n_grid = n_grid)
   t_grid <- est$t_grid
@@ -39,38 +46,62 @@ compute_influence_components <- function(marker, status, cluster, delta = 0.25,
   # Active untruncated indicator I(0 < ROC(t) + delta < 1)
   active_ind <- as.numeric((roc_t + delta > 0) & (roc_t + delta < 1))
   
-  # Density ratio r_k(t) = g_k(xi_t) / f_k(xi_t) on interior points
-  finite_idx <- is.finite(xi_t) & (active_ind > 0)
-  r_t <- numeric(length(t_grid))
-  if (any(finite_idx)) {
-    f_xi <- weighted_kde(x0, w0, xi_t[finite_idx])
-    g_xi <- weighted_kde(y1, w1, xi_t[finite_idx])
-    r_t[finite_idx] <- g_xi / f_xi
-  }
-  
-  # Observation-level kernels over t_grid
-  # Controls: I(X_{i,r} <= xi_t) - (1 - t)
-  ind0 <- outer(x0, xi_t, "<=") - matrix(1 - t_grid, nrow = length(x0), ncol = length(t_grid), byrow = TRUE)
-  # Cases: I(Y_{j,s} <= xi_t) - (1 - ROC(t))
+  # ----------------------------------------------------------------------------
+  # 1. Case-subject influence components V1 and S1 (integral over t in [t1, t2])
+  # ----------------------------------------------------------------------------
   ind1 <- outer(y1, xi_t, "<=") - matrix(1 - roc_t, nrow = length(y1), ncol = length(t_grid), byrow = TRUE)
   
-  # Stage 1 (pAUC / AUC) observation-level influence
-  if (fpr_range[1] == 0 && fpr_range[2] == 1) {
-    # Exact Mann-Whitney structural components (DeLong / Obuchowski)
+  if (is_full_domain) {
     diff_mat <- outer(y1, x0, "-")
     psi_mat <- (diff_mat > 0) + 0.5 * (diff_mat == 0)
-    v0_obs <- as.numeric(t(w1) %*% psi_mat) - est$auc
     v1_obs <- as.numeric(psi_mat %*% w0) - est$auc
   } else {
-    v0_obs <- as.numeric(ind0 %*% (trap_w * r_t))
-    v1_obs <- -as.numeric(ind1 %*% trap_w)
+    v1_obs <- -as.numeric(ind1 %*% trap_w) / width
+  }
+  s1_obs <- -as.numeric(ind1 %*% (trap_w * active_ind)) / width
+  
+  # ----------------------------------------------------------------------------
+  # 2. Control-subject influence components V0 and S0 (KERNEL-FREE via dG_hat(c))
+  #    Change of variable c = F^{-1}(1 - t), dt = -f(c) dc
+  # ----------------------------------------------------------------------------
+  if (is_full_domain) {
+    v0_obs <- as.numeric(t(w1) %*% psi_mat) - est$auc
+    c_in_range <- rep(TRUE, length(y1))
+  } else {
+    # Threshold bounds [xi_{t2}, xi_{t1}] corresponding to FPR in [t1, t2]
+    c_low <- xi_t[length(xi_t)]
+    c_high <- xi_t[1L]
+    c_in_range <- (y1 >= c_low) & (y1 <= c_high)
   }
   
-  # Stage 2 (psAUC / sAUC) observation-level influence
-  s0_obs <- as.numeric(ind0 %*% (trap_w * active_ind * r_t))
-  s1_obs <- -as.numeric(ind1 %*% (trap_w * active_ind))
+  y_sub <- y1[c_in_range]
+  w1_sub <- w1[c_in_range]
   
-  # Aggregate to subject-level influence vectors: n_g * sum_{r} w_{g,ir} * (...)
+  if (length(y_sub) > 0L) {
+    G_at_y <- weighted_ecdf_sym(y1, w1, y_sub)
+    F_at_y <- weighted_ecdf_sym(x0, w0, y_sub)
+    roc_at_y <- 1 - G_at_y
+    act_y <- as.numeric((roc_at_y + delta > 0) & (roc_at_y + delta < 1))
+    
+    # Symmetric tie-consistent indicator I(X <= Y) - F_hat(Y)
+    diff_xy <- outer(x0, y_sub, "-")
+    ind_x_le_y <- (diff_xy < 0) + 0.5 * (diff_xy == 0)
+    kernel_xy <- sweep(ind_x_le_y, 2L, F_at_y, "-")
+    
+    if (!is_full_domain) {
+      v0_obs <- as.numeric(kernel_xy %*% w1_sub) / width
+    }
+    s0_obs <- as.numeric(kernel_xy %*% (w1_sub * act_y)) / width
+  } else {
+    if (!is_full_domain) {
+      v0_obs <- numeric(length(x0))
+    }
+    s0_obs <- numeric(length(x0))
+  }
+  
+  # ----------------------------------------------------------------------------
+  # 3. Aggregate to subject-level influence vectors: n_g * sum_r w_{g,ir} * (...)
+  # ----------------------------------------------------------------------------
   cl0_f <- factor(w_info$cl0, levels = names(w_info$m0))
   cl1_f <- factor(w_info$cl1, levels = names(w_info$m1))
   
